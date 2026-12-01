@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { ArrowRight, CalendarDays, Check, ChevronDown, Clock3, CreditCard, MapPin, Menu, QrCode, ShieldCheck, Ticket, TrainFront, X } from 'lucide-react';
 import './styles.css';
 
-const API = 'http://localhost:5000/api';
+const API = 'http://127.0.0.1:5000/api';
 const fallbackStations = [
   {id:'vanaz',name:'Vanaz',line:'Aqua Line'}, {id:'ideal-colony',name:'Ideal Colony',line:'Aqua Line'},
   {id:'nal-stop',name:'Nal Stop',line:'Aqua Line'}, {id:'deccan',name:'Deccan Gymkhana',line:'Aqua Line'},
