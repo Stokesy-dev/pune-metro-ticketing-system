@@ -1,40 +1,38 @@
-# Pune Metro Ticketing System
+# Pune Metro Booking Demo
 
-A full-stack Pune Metro ticket booking MVP built for the Database Management Lab at MIT World Peace University, Pune.
-
-## Stack
-
-- React + Vite frontend
-- Flask + Python REST API
-- MySQL schema with stored procedure, trigger, and transaction-safe booking flow
-- SQLite demo fallback for zero-config local development
+An unofficial, full-stack React and Flask demo originally built for a database lab at MIT World Peace University, Pune. Choose stations, receive a fare from the API, book with a simulated payment, and view or cancel the resulting demo ticket. The demo uses a limited sample station network. Its fares and tickets are for demonstration.
 
 ## Run locally
 
+Use Node.js 24 or later and Python 3.11. From the repository root:
+
 ```bash
-# Terminal 1: API
-cd backend
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
-python app.py
-
-# Terminal 2: web app
-cd frontend
-npm install
-npm run dev
+python -m pip install -r backend/requirements.txt
+npm --prefix frontend ci
+npm --prefix frontend run build
+METRO_DEMO_DB="/tmp/pune-metro-local-demo.db" python backend/app.py
 ```
 
-The UI runs at `http://localhost:5173`. The API runs at `http://localhost:5000`.
+Open [the local app](http://127.0.0.1:5000/). The default database is `pune_metro_booking_demo.db` in the working directory if you omit `METRO_DEMO_DB`. Use a fresh path for a clean demo. For frontend development, start `npm --prefix frontend run dev` alongside Flask. Vite proxies the API locally.
 
-To use MySQL, set `DATABASE_URL` to a SQLAlchemy-compatible URL such as `mysql+pymysql://user:password@localhost/pune_metro` and run `database/schema.sql`.
+## Architecture
 
-## Features
+```text
+Browser / React → Flask API → shared validation and fare calculation
+                           └── SQLAlchemy → dedicated SQLite demo database
+```
 
-- Route and station selection with fare calculation
-- One-way and return ticket booking
-- Transaction-safe API booking endpoint
-- Booking history and generated QR-style ticket card
-- Admin-ready route/station schema
-- Responsive dashboard interface
+The API validates the sample station IDs, passenger count, ticket type and travel date. Booking uses the same calculation as quoting. A browser session scopes ticket access. Replaying a booking with the same request ID and details returns the original ticket. Cancellation is repeatable and keeps the ticket visible with its updated status. No payment gateway or payment information is involved.
 
+`database/schema.sql` is the original MySQL lab schema with its procedure and trigger. The runnable demo uses SQLite and its own tables.
+
+## Test
+
+```bash
+python -m unittest discover -s tests -v
+npm --prefix frontend run build
+```
+
+The tests use fresh temporary SQLite databases and exercise fare/booking agreement, server-side validation, simultaneous duplicate requests, cross-session ticket access, and repeatable cancellation. For a browser smoke check, choose two stations, book, reopen the ticket from **My demo journeys**, cancel it, and reload to see the stored status. Select the same station twice to verify that quoting and booking are blocked.

@@ -1,43 +1,220 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ArrowRight, CalendarDays, Check, ChevronDown, Clock3, CreditCard, MapPin, Menu, QrCode, ShieldCheck, Ticket, TrainFront, X } from 'lucide-react';
+import { ArrowRight, CalendarDays, Clock3, MapPin, Ticket, TrainFront, X } from 'lucide-react';
 import './styles.css';
 
-const API = 'http://127.0.0.1:5000/api';
-const fallbackStations = [
-  {id:'vanaz',name:'Vanaz',line:'Aqua Line'}, {id:'ideal-colony',name:'Ideal Colony',line:'Aqua Line'},
-  {id:'nal-stop',name:'Nal Stop',line:'Aqua Line'}, {id:'deccan',name:'Deccan Gymkhana',line:'Aqua Line'},
-  {id:'civil-court',name:'Civil Court',line:'Aqua Line'}, {id:'ruby-hall',name:'Ruby Hall Clinic',line:'Purple Line'},
-  {id:'bund-garden',name:'Bund Garden',line:'Purple Line'}, {id:'kalyani-nagar',name:'Kalyani Nagar',line:'Purple Line'}, {id:'ramwadi',name:'Ramwadi',line:'Purple Line'}
-];
+const puneDate = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kolkata' });
+
+function getSession() {
+  try {
+    const existing = localStorage.getItem('metro-demo-session');
+    if (existing) return existing;
+    const session = crypto.randomUUID();
+    localStorage.setItem('metro-demo-session', session);
+    return session;
+  } catch {
+    return crypto.randomUUID();
+  }
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(`/api${path}`, options);
+  if (!response.headers.get('content-type')?.includes('application/json')) {
+    throw Error('The booking service is unavailable. Please try again.');
+  }
+  const data = await response.json();
+  if (!response.ok) throw Error(data.error || 'The booking service is unavailable.');
+  return data;
+}
+
+function TicketDialog({ ticket, stationName, busy, notice, onClose, onCancel }) {
+  const dialog = useRef(null);
+  useEffect(() => {
+    dialog.current.showModal();
+  }, []);
+
+  return <dialog ref={dialog} className="ticket-modal" onClose={onClose} aria-labelledby="ticket-title">
+    <button type="button" className="close" aria-label="Close ticket" onClick={() => dialog.current.close()}><X size={18}/></button>
+    <div className="ticket-top">
+      <div className="brand-mark"><TrainFront size={20}/></div>
+      <div><b id="ticket-title">Demo ticket</b><small>Simulated payment · {ticket.status === 'CANCELLED' ? 'Cancelled' : 'Confirmed'}</small></div>
+    </div>
+    <div className="ticket-stations">
+      <div><small>FROM</small><b>{stationName(ticket.source)}</b></div><ArrowRight/>
+      <div><small>TO</small><b>{stationName(ticket.destination)}</b></div>
+    </div>
+    <div className="ticket-details">
+      <span>DATE <b>{ticket.travel_date}</b></span>
+      <span>PASSENGERS <b>{ticket.passengers}</b></span>
+      <span>FARE <b>₹{ticket.fare}</b></span>
+    </div>
+    <div className="ticket-code">{ticket.booking_code}</div>
+    <p className="ticket-note">Unofficial demo. This ticket cannot be used for travel.</p>
+    {notice && <p role="alert" className="notice error">{notice}</p>}
+    {ticket.status === 'CONFIRMED' && <button type="button" className="cancel-button" disabled={busy} onClick={onCancel}>
+      {busy ? 'Cancelling…' : 'Cancel demo ticket'}
+    </button>}
+  </dialog>;
+}
 
 function App() {
-  const [stations, setStations] = useState(fallbackStations);
+  const [session] = useState(getSession);
+  const [stations, setStations] = useState([]);
   const [bookings, setBookings] = useState([]);
-  const [form, setForm] = useState({source:'vanaz', destination:'civil-court', passengers:1, ticket_type:'one-way', travel_date:new Date().toISOString().slice(0,10)});
+  const [form, setForm] = useState({source:'vanaz', destination:'civil-court', passengers:1, ticket_type:'one-way', travel_date:puneDate()});
+  const [boot, setBoot] = useState(0);
+  const [loadError, setLoadError] = useState('');
+  const [quote, setQuote] = useState(null);
+  const [quoteError, setQuoteError] = useState('');
   const [notice, setNotice] = useState(null);
-  const [showTicket, setShowTicket] = useState(false);
+  const [ticket, setTicket] = useState(null);
+  const [ticketError, setTicketError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submitLock = useRef(false);
+  const draft = useRef(null);
+  const quoteKey = JSON.stringify(form);
 
-  useEffect(() => { fetch(`${API}/stations`).then(r=>r.json()).then(setStations).catch(()=>{}); fetch(`${API}/bookings`).then(r=>r.json()).then(setBookings).catch(()=>{}); }, []);
-  const fare = useMemo(() => { const a=stations.findIndex(s=>s.id===form.source), b=stations.findIndex(s=>s.id===form.destination); return (10 + Math.min(Math.abs(a-b),6)*5) * (form.ticket_type==='return'?2:1) * Number(form.passengers); }, [form, stations]);
-  const stationName = id => stations.find(s=>s.id===id)?.name || id;
-  const update = (key, value) => setForm({...form, [key]:value});
-  async function submit(e) {
-    e.preventDefault(); setNotice(null);
-    try { const res=await fetch(`${API}/bookings`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(form)}); const data=await res.json(); if(!res.ok) throw Error(data.error); setBookings([{...data,...form,id:Date.now()},...bookings]); setNotice({type:'success', text:`Ticket ${data.booking_code} confirmed`}); setShowTicket(true); }
-    catch (error) { setNotice({type:'error', text:'Start the Flask API to confirm this booking.'}); }
+  useEffect(() => {
+    const controller = new AbortController();
+    const options = { signal: controller.signal, headers: { 'X-Demo-Session': session } };
+    setLoadError('');
+    Promise.all([api('/stations', options), api('/bookings', options)]).then(([stationData, tickets]) => {
+      if (controller.signal.aborted) return;
+      setStations(stationData);
+      setBookings(tickets);
+    }).catch(error => {
+      if (!controller.signal.aborted) setLoadError(error.message);
+    });
+    return () => controller.abort();
+  }, [session, boot]);
+
+  useEffect(() => {
+    if (!stations.length) return;
+    const controller = new AbortController();
+    setQuoteError('');
+    api('/fare', { method: 'POST', body: quoteKey, signal: controller.signal,
+      headers: { 'Content-Type': 'application/json' } }).then(data => {
+      if (!controller.signal.aborted) setQuote({key: quoteKey, fare: data.fare});
+    }).catch(error => {
+      if (!controller.signal.aborted) setQuoteError(error.message);
+    });
+    return () => controller.abort();
+  }, [quoteKey, stations]);
+
+  const fare = quote?.key === quoteKey ? quote.fare : null;
+  const stationName = id => stations.find(station => station.id === id)?.name || id;
+  const update = (key, value) => setForm(previous => ({...previous, [key]:value}));
+  const headers = { 'X-Demo-Session': session };
+  const remember = booking => setBookings(previous => [
+    booking, ...previous.filter(item => item.booking_code !== booking.booking_code),
+  ]);
+
+  async function submit(event) {
+    event.preventDefault();
+    if (submitLock.current || fare === null) return;
+    submitLock.current = true;
+    setBusy(true);
+    setNotice(null);
+    if (draft.current?.form !== quoteKey) draft.current = { form: quoteKey, key: crypto.randomUUID() };
+    try {
+      const booked = await api('/bookings', { method:'POST', body:quoteKey, headers:{
+        ...headers, 'Content-Type':'application/json', 'Idempotency-Key': draft.current.key,
+      } });
+      draft.current = null;
+      remember(booked);
+      setTicketError('');
+      setTicket(booked);
+      setNotice({type:'success', text:`Demo ticket ${booked.booking_code} confirmed`});
+    } catch (error) {
+      setNotice({type:'error', text:error.message});
+    } finally {
+      submitLock.current = false;
+      setBusy(false);
+    }
   }
+
+  async function openTicket(code) {
+    setNotice(null);
+    setTicketError('');
+    try {
+      setTicket(await api(`/bookings/${code}`, { headers }));
+    } catch (error) {
+      setNotice({type:'error', text:error.message});
+    }
+  }
+
+  async function cancel() {
+    setBusy(true);
+    setTicketError('');
+    try {
+      const updated = await api(`/bookings/${ticket.booking_code}/cancel`, { method:'POST', headers });
+      remember(updated);
+      setTicket(current => current?.booking_code === updated.booking_code ? updated : current);
+    } catch (error) {
+      setTicketError(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return <div className="app-shell">
-    <aside className="sidebar"><div className="brand"><div className="brand-mark"><TrainFront size={22}/></div><div><strong>Metro<span>Pulse</span></strong><small>PUNE METRO</small></div></div><nav><a className="active"><Ticket size={18}/> Book ticket</a><a><Clock3 size={18}/> My journeys</a><a><MapPin size={18}/> Metro map</a></nav><div className="sidebar-foot"><div className="secure"><ShieldCheck size={17}/><span><b>Secure booking</b><small>Encrypted checkout</small></span></div><div className="version">v1.0 · DBMS Lab</div></div></aside>
-    <main className="main"><header><button className="mobile-menu"><Menu size={20}/></button><div><p className="eyebrow">MONDAY, 18 MARCH 2024</p><h1>Good morning, traveller <span>✦</span></h1></div><div className="profile"><div className="avatar">AM</div><div><b>Aditya Mehta</b><small>Regular commuter</small></div><ChevronDown size={16}/></div></header>
-      <section className="hero"><div><p className="eyebrow light">YOUR DAILY RIDE, SIMPLIFIED</p><h2>Move through Pune<br/><em>with ease.</em></h2><p className="hero-copy">Book a metro ticket in seconds and keep your journey moving.</p></div><div className="hero-art"><div className="sun"></div><div className="track"></div><div className="train"><span></span><span></span><span></span></div><div className="city city-one"></div><div className="city city-two"></div></div></section>
-      {notice && <div className={`notice ${notice.type}`}><Check size={17}/>{notice.text}<button onClick={()=>setNotice(null)}><X size={16}/></button></div>}
-      <section className="content-grid"><div className="booking-card"><div className="card-heading"><div><p className="eyebrow">NEW JOURNEY</p><h3>Where are you headed?</h3></div><div className="live-dot"><i></i> LIVE</div></div><form onSubmit={submit}><div className="route-fields"><label><span>FROM</span><div className="select-wrap"><MapPin size={17}/><select value={form.source} onChange={e=>update('source',e.target.value)}>{stations.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select><ChevronDown size={16}/></div></label><button type="button" className="swap" onClick={()=>setForm({...form,source:form.destination,destination:form.source})}><ArrowRight size={17}/></button><label><span>TO</span><div className="select-wrap"><MapPin size={17}/><select value={form.destination} onChange={e=>update('destination',e.target.value)}>{stations.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select><ChevronDown size={16}/></div></label></div><div className="form-row"><label><span>TRAVEL DATE</span><div className="input-wrap"><CalendarDays size={17}/><input type="date" value={form.travel_date} onChange={e=>update('travel_date',e.target.value)}/></div></label><label><span>PASSENGERS</span><div className="input-wrap"><Ticket size={17}/><select value={form.passengers} onChange={e=>update('passengers',e.target.value)}>{[1,2,3,4,5,6].map(n=><option key={n}>{n} passenger{n>1?'s':''}</option>)}</select></div></label></div><div className="ticket-toggle"><span>Ticket type</span><div><button type="button" className={form.ticket_type==='one-way'?'selected':''} onClick={()=>update('ticket_type','one-way')}>One way</button><button type="button" className={form.ticket_type==='return'?'selected':''} onClick={()=>update('ticket_type','return')}>Return <small>2× fare</small></button></div></div><div className="fare-line"><div><small>ESTIMATED FARE</small><strong>₹{fare}</strong><span>for {form.passengers} passenger{form.passengers>1?'s':''}</span></div><button className="primary" type="submit">Continue to payment <ArrowRight size={18}/></button></div></form></div>
-      <div className="side-stack"><div className="map-card"><div className="card-heading"><div><p className="eyebrow">NETWORK STATUS</p><h3>Line overview</h3></div><button className="icon-button"><ArrowRight size={17}/></button></div><div className="metro-map"><div className="line aqua"><span></span><span></span><span></span><span></span><span></span></div><div className="line purple"><span></span><span></span><span></span><span></span></div><div className="map-labels"><b>Vanaz</b><b>Civil Court</b><b>Ramwadi</b></div></div><div className="line-legend"><span><i className="aqua-dot"></i>Aqua Line</span><span><i className="purple-dot"></i>Purple Line</span><span className="normal"><i></i>All services normal</span></div></div><div className="tip-card"><div className="tip-icon">✦</div><div><b>Travel tip</b><p>Peak hours are busiest between 8–10 AM. Leave a little early for a smoother ride.</p></div></div></div></section>
-      <section className="recent"><div className="section-title"><div><p className="eyebrow">YOUR ACTIVITY</p><h3>Recent journeys</h3></div><button className="text-button">View all <ArrowRight size={16}/></button></div>{bookings.length===0?<div className="empty">Your confirmed journeys will appear here.</div>:<div className="journeys">{bookings.slice(0,3).map((b,i)=><div className="journey" key={b.id||i}><div className="journey-icon"><TrainFront size={18}/></div><div className="journey-route"><b>{stationName(b.source)} <ArrowRight size={13}/> {stationName(b.destination)}</b><small>{b.travel_date} · {b.ticket_type==='return'?'Return':'One way'} · {b.passengers} passenger{b.passengers>1?'s':''}</small></div><strong>₹{b.fare}</strong><span className="confirmed"><Check size={13}/> Confirmed</span></div>)}</div>}</section>
-    </main>{showTicket&&bookings[0]&&<div className="modal-backdrop" onClick={()=>setShowTicket(false)}><div className="ticket-modal" onClick={e=>e.stopPropagation()}><button className="close" onClick={()=>setShowTicket(false)}><X size={18}/></button><div className="ticket-top"><div className="brand-mark"><TrainFront size={20}/></div><div><b>METROPULSE</b><small>Digital metro ticket</small></div><QrCode size={54}/></div><div className="ticket-stations"><div><small>FROM</small><b>{stationName(bookings[0].source)}</b></div><ArrowRight/><div><small>TO</small><b>{stationName(bookings[0].destination)}</b></div></div><div className="ticket-details"><span>DATE <b>{bookings[0].travel_date}</b></span><span>PASSENGERS <b>{bookings[0].passengers}</b></span><span>FARE <b>₹{bookings[0].fare}</b></span></div><div className="ticket-code">{bookings[0].booking_code}</div><p className="ticket-note">Show this ticket at the entry gate.</p></div></div>}
-  </div>
+    <aside className="sidebar">
+      <div className="brand"><div className="brand-mark"><TrainFront size={22}/></div><div><strong>Metro<span>Pulse</span></strong><small>UNOFFICIAL DEMO</small></div></div>
+      <nav><a href="#book" className="active"><Ticket size={18}/> Book ticket</a><a href="#journeys"><Clock3 size={18}/> My journeys</a></nav>
+    </aside>
+    <main className="main">
+      <header><h1>Pune Metro booking</h1><a className="mobile-journeys" href="#journeys">My journeys</a></header>
+      <section className="hero">
+        <div><p className="eyebrow light">UNOFFICIAL DEMO</p><h2>Plan your Pune<br/><em>metro journey.</em></h2>
+          <p className="hero-copy">Explore a sample route with simulated fares and payments.</p></div>
+        <div className="hero-art" aria-hidden="true"><div className="sun"/><div className="track"/><div className="train"><span/><span/><span/></div><div className="city city-one"/><div className="city city-two"/></div>
+      </section>
+      {loadError && <div className="notice error" role="alert">{loadError}<button type="button" onClick={() => setBoot(boot + 1)}>Retry</button></div>}
+      {notice && <p className={`notice ${notice.type}`} role={notice.type === 'error' ? 'alert' : 'status'}>{notice.text}</p>}
+      <section className="content-grid" id="book">
+        <div className="booking-card">
+          <div className="card-heading"><h3>Where are you headed?</h3></div>
+          <form onSubmit={submit}>
+            <div className="route-fields">
+              <label><span>From</span><div className="select-wrap"><MapPin size={17}/><select aria-label="From" required value={form.source} onChange={e=>update('source',e.target.value)}>{stations.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></div></label>
+              <button type="button" className="swap" aria-label="Swap stations" onClick={()=>setForm(previous=>({...previous,source:previous.destination,destination:previous.source}))}><ArrowRight size={17}/></button>
+              <label><span>To</span><div className="select-wrap"><MapPin size={17}/><select aria-label="To" required value={form.destination} onChange={e=>update('destination',e.target.value)}>{stations.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></div></label>
+            </div>
+            <div className="form-row">
+              <label><span>Travel date</span><div className="input-wrap"><CalendarDays size={17}/><input required type="date" min={puneDate()} value={form.travel_date} onChange={e=>update('travel_date',e.target.value)}/></div></label>
+              <label><span>Passengers</span><div className="input-wrap"><Ticket size={17}/><select aria-label="Passengers" value={form.passengers} onChange={e=>update('passengers',Number(e.target.value))}>{[1,2,3,4,5,6,7,8].map(n=><option key={n} value={n}>{n} passenger{n>1?'s':''}</option>)}</select></div></label>
+            </div>
+            <div className="ticket-toggle"><span>Ticket type</span><div>
+              {[['one-way','One way'],['return','Return']].map(([key,label]) => <button key={key} type="button" className={form.ticket_type===key?'selected':''} aria-pressed={form.ticket_type===key} onClick={()=>update('ticket_type',key)}>{label}</button>)}
+            </div></div>
+            {quoteError && <p className="notice error" role="alert">{quoteError}</p>}
+            <div className="fare-line">
+              <div aria-live="polite"><small>DEMO FARE</small><strong>{fare === null ? '—' : `₹${fare}`}</strong></div>
+              <button className="primary" type="submit" disabled={busy || fare === null}>{busy ? 'Booking…' : 'Book demo ticket'} <ArrowRight size={18}/></button>
+            </div>
+          </form>
+        </div>
+        <div className="map-card">
+          <div className="card-heading"><h3>Sample route</h3></div>
+          <div className="metro-map" aria-hidden="true"><div className="line aqua"><span/><span/><span/><span/><span/></div><div className="line purple"><span/><span/><span/><span/></div><div className="map-labels"><b>Vanaz</b><b>Civil Court</b><b>Ramwadi</b></div></div>
+          <p className="demo-copy">Bookings are stored for this browser’s demo session. No payment information is collected.</p>
+        </div>
+      </section>
+      <section className="recent" id="journeys">
+        <div className="section-title"><h3>My demo journeys</h3></div>
+        {bookings.length===0 ? <div className="empty">Your demo tickets will appear here.</div> :
+          <div className="journeys">{bookings.map(booking=><div className="journey" key={booking.booking_code}>
+            <div className="journey-icon"><TrainFront size={18}/></div>
+            <div className="journey-route"><b>{stationName(booking.source)} <ArrowRight size={13}/> {stationName(booking.destination)}</b><small>{booking.travel_date} · {booking.ticket_type==='return'?'Return':'One way'} · {booking.passengers} passenger{booking.passengers>1?'s':''}</small></div>
+            <strong>₹{booking.fare}</strong>
+            <span className={booking.status === 'CANCELLED' ? 'cancelled' : 'confirmed'}>{booking.status === 'CANCELLED' ? 'Cancelled' : 'Confirmed'}</span>
+            <button type="button" className="view-button" onClick={()=>openTicket(booking.booking_code)}>View ticket</button>
+          </div>)}</div>}
+      </section>
+    </main>
+    {ticket && <TicketDialog ticket={ticket} stationName={stationName} busy={busy} notice={ticketError}
+      onClose={()=>setTicket(null)} onCancel={cancel}/>}
+  </div>;
 }
 
 createRoot(document.getElementById('root')).render(<App/>);
-
