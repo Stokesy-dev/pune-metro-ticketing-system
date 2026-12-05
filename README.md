@@ -36,3 +36,7 @@ npm --prefix frontend run build
 ```
 
 The tests use fresh temporary SQLite databases and exercise fare/booking agreement, server-side validation, simultaneous duplicate requests, cross-session ticket access, and repeatable cancellation. For a browser smoke check, choose two stations, book, reopen the ticket from **My demo journeys**, cancel it, and reload to see the stored status. Select the same station twice to verify that quoting and booking are blocked.
+
+### Public demo container
+
+The root Dockerfile builds React and serves it with Flask and Gunicorn on `PORT` (default 10000). Deploy it as a free Docker web service. Its SQLite demo data lives in temporary storage, so a service restart may reset demo journeys. Payments stay simulated and no production database is required.
